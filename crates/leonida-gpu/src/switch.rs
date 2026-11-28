@@ -15,6 +15,12 @@ pub(crate) fn on(name: &str) -> bool {
     value_is_on(std::env::var_os(name).as_deref())
 }
 
+/// Whether a value asks for a switch that is off by default: it is exactly `1` (`asked_for!`).
+#[cfg(any(windows, test))]
+pub(crate) fn value_is_one(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
+
 /// A switch that is on unless its variable is `0`, read once; with
 /// `LEONIDA_AB` naming it (diagnostics builds, `crate::ab`), on and off while
 /// the title runs.
@@ -56,7 +62,7 @@ macro_rules! asked_for {
             if let Some(bit) = $crate::ab::bit($name) {
                 return Err(bit);
             }
-            Ok(std::env::var_os($name).is_some_and(|v| v == "1"))
+            Ok($crate::switch::value_is_one(std::env::var_os($name).as_deref()))
         });
         match *asked {
             Ok(on) => on,
@@ -70,8 +76,17 @@ macro_rules! asked_for {
 
 #[cfg(test)]
 mod tests {
-    use super::value_is_on;
+    use super::{value_is_on, value_is_one};
     use std::ffi::OsStr;
+
+    #[test]
+    fn only_exactly_one_asks_for_a_switch() {
+        assert!(value_is_one(Some(OsStr::new("1"))));
+        assert!(!value_is_one(None));
+        for value in ["", "0", "true", "yes", "on", "2", "01", " 1", "1 "] {
+            assert!(!value_is_one(Some(OsStr::new(value))), "{value:?}");
+        }
+    }
 
     #[test]
     fn unset_is_off() {

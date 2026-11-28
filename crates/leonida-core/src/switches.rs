@@ -415,6 +415,28 @@ const LIST: &[Switch] = &[
         default: "",
         live: false,
     },
+    // P-11: residency priorities (leonida-gpu resource/priority.rs). They
+    // decide what leaves the card first, they free nothing.
+    Switch {
+        name: "LEONIDA_TARGET_RESIDENCY",
+        label: "CARD KEEPS TARGETS",
+        help: "Asks the system to keep what the game draws into on the card when its memory \
+               is full.",
+        group: Group::Performance,
+        values: OFF_ON,
+        default: "0",
+        live: false,
+    },
+    Switch {
+        name: "LEONIDA_FILLED_RESIDENCY_LOW",
+        label: "TEXTURES LEAVE CARD FIRST",
+        help: "Asks the system to move the game's textures off the card first when its memory \
+               is full.",
+        group: Group::Performance,
+        values: OFF_ON,
+        default: "0",
+        live: false,
+    },
 ];
 
 /// Every switch a player may touch.
