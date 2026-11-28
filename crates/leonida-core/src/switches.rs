@@ -437,6 +437,15 @@ const LIST: &[Switch] = &[
         default: "0",
         live: false,
     },
+    Switch {
+        name: "LEONIDA_BUDGET_LOG",
+        label: "MEMORY LINE IN THE LOG",
+        help: "Writes the card's memory budget and use to the log once a second.",
+        group: Group::Performance,
+        values: OFF_ON,
+        default: "0",
+        live: false,
+    },
 ];
 
 /// Every switch a player may touch.

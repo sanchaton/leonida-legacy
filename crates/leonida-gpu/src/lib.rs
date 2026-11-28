@@ -20,6 +20,8 @@ pub mod adapter;
 mod ahead;
 #[cfg(windows)]
 mod ambient;
+#[cfg(windows)]
+mod budget;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 #[cfg(windows)]

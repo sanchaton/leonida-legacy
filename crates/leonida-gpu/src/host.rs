@@ -461,6 +461,7 @@ fn sweep() {
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
     crate::resource::let_go_idle();
+    crate::budget::tick();
 }
 
 /// The number of the newest submission begun, and of the newest of which all
@@ -849,7 +850,7 @@ pub(crate) fn made_host() -> Option<&'static Host> {
 /// are all sized from the budget, so a smaller one leaves the rest of the card to other
 /// programs, and keeps a card with little memory from being filled to the point where the
 /// system moves its memory into the PC's.
-fn vram_budget_cap() -> Option<u64> {
+pub(crate) fn vram_budget_cap() -> Option<u64> {
     static CAP: OnceLock<Option<u64>> = OnceLock::new();
     *CAP.get_or_init(|| {
         let mb = std::env::var("LEONIDA_VRAM_BUDGET_MB").ok()?.trim().parse::<u64>().ok()?;
