@@ -5584,10 +5584,15 @@ mod many_askers_tests {
                             unsafe { ((to + 9) as *mut u8).write_volatile(round as u8) };
                             let (again, written) = writes(to, to + PAGE, true).expect("a view");
                             assert!(number(&written, block) > mapped, "written again: not told");
-                            super::title_memory_unmapping(to, PAGE);
-                            unsafe {
-                                let view = MEMORY_MAPPED_VIEW_ADDRESS { Value: to as *mut _ };
-                                assert_ne!(UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER), 0);
+                            {
+                                // (As the runtime: no asking guards the block between our
+                                // forgetting it and its unmapping.)
+                                let _changing = super::title_memory_remapping();
+                                super::title_memory_unmapping(to, PAGE);
+                                unsafe {
+                                    let view = MEMORY_MAPPED_VIEW_ADDRESS { Value: to as *mut _ };
+                                    assert_ne!(UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER), 0);
+                                }
                             }
                             let _ = again;
                         }
