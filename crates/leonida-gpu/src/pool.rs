@@ -345,6 +345,17 @@ impl<B: Clone> Pool<B> {
         self.blocks.iter().flatten().count()
     }
 
+    /// Bytes of the free ranges of [`USABLE`] and more: empty blocks whole,
+    /// pieces that rest not at all.
+    fn usable(&self) -> u64 {
+        self.blocks
+            .iter()
+            .flatten()
+            .flat_map(|b| b.free.0.values())
+            .filter(|&&len| len >= USABLE)
+            .sum()
+    }
+
     /// What the blocks hold now, for [`stats`].
     fn census(&self) -> Census {
         let mut c = Census::default();
@@ -402,9 +413,32 @@ fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
 static HELD: AtomicU64 = AtomicU64::new(0);
 
 /// Bytes of the texture blocks no texture holds: the card's memory in use
-/// by us that new textures take first.
+/// by us that new textures take first. With [`honest_room`], only the free
+/// ranges they can take now ([`Pool::usable`]).
 pub(crate) fn texture_room() -> u64 {
+    if honest_room() {
+        return lock(&TEXTURES).usable();
+    }
     (lock(&TEXTURES).blocks() as u64 * BLOCK).saturating_sub(HELD.load(Ordering::Relaxed))
+}
+
+/// Free ranges narrower than this are not counted by [`honest_room`].
+const USABLE: u64 = 4 << 20;
+
+/// Whether [`texture_room`] counts only free ranges of [`USABLE`] and more
+/// (`LEONIDA_POOL_HONEST_ROOM=1`; off by default). Otherwise it counts every
+/// byte no texture holds, pieces that rest and small holes too, though a
+/// block goes back to the system only once it is wholly empty: the census of
+/// [`stats_on`] found 1,260 MB free in 1,655 ranges, and the card's memory
+/// tests (`crate::resource::room`, `crate::resource::let_go_idle`) let an
+/// 8 GiB card go past the budget the system gives it.
+fn honest_room() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| honest_room_asked(std::env::var_os("LEONIDA_POOL_HONEST_ROOM").as_deref()))
+}
+
+fn honest_room_asked(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
 }
 
 /// For the memory line: blocks of textures and of staging buffers, in MiB.
@@ -921,6 +955,52 @@ mod tests {
         let c = pool.census();
         assert_eq!((c.resting, c.free, c.ranges, c.largest, c.wide), (0, BLOCK / 2, 1, BLOCK / 2, BLOCK / 2));
         assert_eq!(c.full, [0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn small_holes_are_no_usable_room() {
+        let mut pool: Pool<u32> = Pool::new(2);
+        let pieces: Vec<Piece> = (0..BLOCK / 65536)
+            .map(|_| pool.take(65536, 65536, 0, || Some(1)).unwrap().0)
+            .collect();
+        assert_eq!(pool.blocks(), 1);
+        let mut held = BLOCK;
+        for p in pieces.iter().step_by(2) {
+            pool.give(*p, 0);
+            held -= p.len;
+        }
+        pool.reclaim(REST, 2, false);
+        assert_eq!(pool.blocks() as u64 * BLOCK - held, BLOCK / 2);
+        assert_eq!(pool.usable(), 0);
+    }
+
+    #[test]
+    fn an_empty_block_is_usable_room_whole() {
+        let mut pool: Pool<u32> = Pool::new(2);
+        pool.add(1, 0);
+        assert_eq!(pool.usable(), BLOCK);
+        pool.take(USABLE, 65536, 0, || None).unwrap();
+        assert_eq!(pool.usable(), BLOCK - USABLE);
+    }
+
+    #[test]
+    fn resting_pieces_are_no_usable_room() {
+        let mut pool: Pool<u32> = Pool::new(2);
+        let (piece, ..) = pool.take(BLOCK / 2, 65536, 0, || Some(1)).unwrap();
+        pool.give(piece, 0);
+        assert_eq!(pool.usable(), BLOCK / 2);
+        pool.reclaim(REST, 2, false);
+        assert_eq!(pool.usable(), BLOCK);
+    }
+
+    #[test]
+    fn only_one_asks_for_honest_room() {
+        use std::ffi::OsStr;
+        assert!(honest_room_asked(Some(OsStr::new("1"))));
+        assert!(!honest_room_asked(None));
+        for value in ["0", "", "true", "yes", "2", "01", " 1", "1 "] {
+            assert!(!honest_room_asked(Some(OsStr::new(value))), "{value:?}");
+        }
     }
 
     #[test]
