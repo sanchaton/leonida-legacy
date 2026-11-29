@@ -552,9 +552,9 @@ pub(crate) struct State {
     /// address; 0 for none) → dynamic slot, and the host copy the slot
     /// shows: later draws of the list bring that one up to date, whatever
     /// copy the address would find by then (`shadow.rs` `tails`).
-    root_srv_slots: std::collections::HashMap<(usize, u64), RootSlot>,
+    root_srv_slots: crate::host::ByAddress<(usize, u64), RootSlot>,
     /// Root UAVs bound as one-view tables in this list, likewise.
-    root_uav_slots: std::collections::HashMap<(usize, u64), RootSlot>,
+    root_uav_slots: crate::host::ByAddress<(usize, u64), RootSlot>,
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
     /// This recording, for [`crate::descriptor::host::HostHeap::make_listed`]
@@ -821,6 +821,75 @@ mod heap_range_tests {
             "{:.2} ms from the table, {:.2} ms by slot",
             best(&mut || join::<std::hash::RandomState>(&mut table.values())),
             best(&mut || join::<std::hash::BuildHasherDefault<crate::host::AddressHash>>(&mut slots.ranges())),
+        );
+    }
+
+    /// Keys a list asks [`crate::host::HostList::first_use`] about: pages of
+    /// title memory by kind (`memory.rs`), small constants, host addresses;
+    /// a third of them asked again.
+    fn first_use_keys() -> Vec<usize> {
+        let mut keys = Vec::new();
+        for kind in 0..6usize {
+            for page in 0..3000usize {
+                keys.push(usize::MAX - (kind << 26) - page);
+                keys.push(usize::MAX - ((kind + 3) << 33) - page * 7);
+            }
+        }
+        keys.extend((1..=16).chain((0..4000).map(|i| 0x1_2340_0000 + i * 0x40)));
+        let again: Vec<usize> = keys.iter().rev().step_by(3).copied().collect();
+        keys.extend(again);
+        keys
+    }
+
+    /// Per key: whether it and its neighbour were known, and whether it was
+    /// new.
+    fn asked<S: std::hash::BuildHasher + Default>(keys: &[usize]) -> Vec<[bool; 3]> {
+        let mut set = std::collections::HashSet::<usize, S>::default();
+        keys.iter()
+            .map(|&k| [set.contains(&k), set.contains(&(k ^ 1)), set.insert(k)])
+            .collect()
+    }
+
+    /// Hashing a list's keys by address changes nothing it is told.
+    #[test]
+    fn first_use_is_the_same_by_address() {
+        let keys = first_use_keys();
+        assert_eq!(
+            asked::<std::hash::RandomState>(&keys),
+            asked::<std::hash::BuildHasherDefault<crate::host::AddressHash>>(&keys),
+        );
+    }
+
+    /// 50,000 first uses and lookups of a list's keys, by each hash. Run with
+    /// `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn first_uses_by_hash() {
+        fn uses<S: std::hash::BuildHasher + Default>(keys: &[usize]) -> usize {
+            let mut set = std::collections::HashSet::<usize, S>::default();
+            keys.iter()
+                .map(|&k| usize::from(set.insert(k)) + usize::from(set.contains(&(k ^ 1))))
+                .sum()
+        }
+        let keys = first_use_keys();
+        let keys = &keys[..50_000];
+        let expected = uses::<std::hash::RandomState>(keys);
+        let best = |f: &dyn Fn(&[usize]) -> usize| {
+            (0..30)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    assert_eq!(
+                        std::hint::black_box(f(std::hint::black_box(keys))),
+                        expected
+                    );
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        println!(
+            "{:.3} ms with RandomState, {:.3} ms with AddressHash",
+            best(&uses::<std::hash::RandomState>),
+            best(&uses::<std::hash::BuildHasherDefault<crate::host::AddressHash>>),
         );
     }
 }

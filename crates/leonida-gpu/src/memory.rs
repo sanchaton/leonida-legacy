@@ -73,7 +73,7 @@ use leonida_shader::emit::{MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
 use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::descriptor::host::HostHeap;
-use crate::host::{HostList, host};
+use crate::host::{ByAddress, HostList, host};
 use crate::shadow::Shadow;
 
 /// Copies that can be numbered (the run of heap slots is one longer).
@@ -150,11 +150,11 @@ struct Memory {
     /// Copy `n` is `copies[n - 1]`.
     copies: Vec<Arc<Shadow>>,
     /// Places of title buffers' copies among `copies`.
-    numbers: HashMap<usize, usize>,
+    numbers: ByAddress<usize, usize>,
     /// Arenas: place in `copies`, address.
     arenas: Vec<(usize, usize)>,
     /// By title page.
-    pages: HashMap<u64, Held>,
+    pages: ByAddress<u64, Held>,
     /// Their numbers in the order they came, and where the sweep is.
     order: Vec<u64>,
     sweep: usize,
@@ -173,7 +173,7 @@ struct Memory {
     faulted: usize,
     /// Per host view heap (by address): the first slot of its run, and how
     /// many copies have their view there.
-    heaps: HashMap<usize, (u32, u32)>,
+    heaps: ByAddress<usize, (u32, u32)>,
     /// The frame the faults were last read in.
     frame: u64,
     /// Pages asked for this frame that are not the title's memory.
@@ -238,9 +238,9 @@ impl Memory {
             directory: (entries as *mut u32, directory),
             faults: (faults, data.cast::<u32>(), gpu),
             copies: Vec::new(),
-            numbers: HashMap::new(),
+            numbers: Default::default(),
             arenas: Vec::new(),
-            pages: HashMap::new(),
+            pages: Default::default(),
             order: Vec::new(),
             sweep: 0,
             windows: 0,
@@ -250,7 +250,7 @@ impl Memory {
             free: Vec::new(),
             open: Default::default(),
             faulted: 0,
-            heaps: HashMap::new(),
+            heaps: Default::default(),
             frame: u64::MAX,
             refused: Default::default(),
             stats: Stats::default(),
