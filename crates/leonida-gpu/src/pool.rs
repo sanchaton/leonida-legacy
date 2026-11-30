@@ -345,14 +345,21 @@ impl<B: Clone> Pool<B> {
         self.blocks.iter().flatten().count()
     }
 
-    /// Bytes of the free ranges of [`USABLE`] and more: empty blocks whole,
-    /// pieces that rest not at all.
-    fn usable(&self) -> u64 {
+    /// Bytes of the free ranges of `min` and more: empty blocks whole,
+    /// pieces that rest not at all. Under [`USABLE`], only the bytes pieces
+    /// of [`PIECE`] can take.
+    fn usable(&self, min: u64) -> u64 {
         self.blocks
             .iter()
             .flatten()
-            .flat_map(|b| b.free.0.values())
-            .filter(|&&len| len >= USABLE)
+            .flat_map(|b| b.free.0.iter())
+            .filter(|&(_, &len)| len >= min)
+            .map(|(&start, &len)| {
+                if min >= USABLE {
+                    return len;
+                }
+                (start + len).saturating_sub(start.next_multiple_of(PIECE)) / PIECE * PIECE
+            })
             .sum()
     }
 
@@ -417,13 +424,31 @@ static HELD: AtomicU64 = AtomicU64::new(0);
 /// ranges they can take now ([`Pool::usable`]).
 pub(crate) fn texture_room() -> u64 {
     if honest_room() {
-        return lock(&TEXTURES).usable();
+        return lock(&TEXTURES).usable(usable_from());
     }
     (lock(&TEXTURES).blocks() as u64 * BLOCK).saturating_sub(HELD.load(Ordering::Relaxed))
 }
 
-/// Free ranges narrower than this are not counted by [`honest_room`].
+/// Free ranges narrower than this are not counted by [`honest_room`]
+/// (`LEONIDA_POOL_HONEST_ROOM_MIN_KB` sets another, [`PIECE`] at least).
 const USABLE: u64 = 4 << 20;
+
+/// The piece most textures take.
+const PIECE: u64 = 64 << 10;
+
+fn usable_from() -> u64 {
+    static AT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| honest_room_min(std::env::var_os("LEONIDA_POOL_HONEST_ROOM_MIN_KB").as_deref()))
+}
+
+fn honest_room_min(value: Option<&std::ffi::OsStr>) -> u64 {
+    value
+        .and_then(|v| v.to_str())
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|v| v.parse::<u64>().ok())
+        .and_then(|kb| kb.checked_mul(1 << 10))
+        .map_or(USABLE, |min| min.max(PIECE))
+}
 
 /// Whether [`texture_room`] counts only free ranges of [`USABLE`] and more
 /// (`LEONIDA_POOL_HONEST_ROOM=1`; off by default). Otherwise it counts every
@@ -971,16 +996,16 @@ mod tests {
         }
         pool.reclaim(REST, 2, false);
         assert_eq!(pool.blocks() as u64 * BLOCK - held, BLOCK / 2);
-        assert_eq!(pool.usable(), 0);
+        assert_eq!(pool.usable(USABLE), 0);
     }
 
     #[test]
     fn an_empty_block_is_usable_room_whole() {
         let mut pool: Pool<u32> = Pool::new(2);
         pool.add(1, 0);
-        assert_eq!(pool.usable(), BLOCK);
+        assert_eq!(pool.usable(USABLE), BLOCK);
         pool.take(USABLE, 65536, 0, || None).unwrap();
-        assert_eq!(pool.usable(), BLOCK - USABLE);
+        assert_eq!(pool.usable(USABLE), BLOCK - USABLE);
     }
 
     #[test]
@@ -988,9 +1013,49 @@ mod tests {
         let mut pool: Pool<u32> = Pool::new(2);
         let (piece, ..) = pool.take(BLOCK / 2, 65536, 0, || Some(1)).unwrap();
         pool.give(piece, 0);
-        assert_eq!(pool.usable(), BLOCK / 2);
+        assert_eq!(pool.usable(USABLE), BLOCK / 2);
         pool.reclaim(REST, 2, false);
-        assert_eq!(pool.usable(), BLOCK);
+        assert_eq!(pool.usable(USABLE), BLOCK);
+    }
+
+    #[test]
+    fn holes_a_piece_fits_are_room_when_asked() {
+        let mut pool: Pool<u32> = Pool::new(2);
+        let pieces: Vec<Piece> = (0..BLOCK / PIECE)
+            .map(|_| pool.take(PIECE, PIECE, 0, || Some(1)).unwrap().0)
+            .collect();
+        for p in pieces.iter().step_by(2) {
+            pool.give(*p, 0);
+        }
+        pool.reclaim(REST, 2, false);
+        assert_eq!(pool.usable(USABLE), 0);
+        assert_eq!(pool.usable(PIECE), BLOCK / 2);
+        assert_eq!(pool.usable(2 * PIECE), 0);
+    }
+
+    #[test]
+    fn slivers_no_piece_fits_are_no_room() {
+        let mut pool: Pool<u32> = Pool::new(2);
+        let (sliver, ..) = pool.take(4096, 4096, 0, || Some(1)).unwrap();
+        let (middle, ..) = pool.take(BLOCK / 2 - 4096, 4096, 0, || Some(1)).unwrap();
+        let (last, ..) = pool.take(BLOCK / 2, 4096, 0, || Some(1)).unwrap();
+        assert_eq!((sliver.start, middle.start, last.start), (0, 4096, BLOCK / 2));
+        pool.give(middle, 0);
+        pool.reclaim(REST, 2, false);
+        assert_eq!(pool.usable(USABLE), BLOCK / 2 - 4096);
+        assert_eq!(pool.usable(PIECE), BLOCK / 2 - PIECE);
+    }
+
+    #[test]
+    fn only_a_number_sets_the_narrowest_room() {
+        use std::ffi::OsStr;
+        assert_eq!(honest_room_min(None), USABLE);
+        assert_eq!(honest_room_min(Some(OsStr::new("64"))), PIECE);
+        assert_eq!(honest_room_min(Some(OsStr::new("1"))), PIECE);
+        assert_eq!(honest_room_min(Some(OsStr::new("1024"))), 1 << 20);
+        for value in ["", "x", " 64", "64 ", "-1", "4M", "99999999999999999999"] {
+            assert_eq!(honest_room_min(Some(OsStr::new(value))), USABLE, "{value:?}");
+        }
     }
 
     #[test]

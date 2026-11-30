@@ -14,6 +14,15 @@ is one likely cause among others, not a measured one.
 small holes not at all. Only the value `1` turns it on; it is off by default, and off changes nothing. The room
 log lines (`room_terms`, the held-levels line) show the same number as the tests.
 
-Not measured: no run with the switch on yet. The 4 MiB threshold is a choice, not a measurement (the census line
+`LEONIDA_POOL_HONEST_ROOM_MIN_KB` (a plain number of KiB, 64 at least; read only with the switch on) sets the
+narrowest free range that counts. Under 4 MiB, each range counts only the 64 KiB-aligned bytes in it, the piece most
+textures take, so holes a texture can fill count as room while resting pieces and slivers still do not. Unset, the
+figure is the 4 MiB one above. The reason: the room figure also gates the whole texture pass (`draw.rs`, new slots
+are held about 4 s when it says no room), and that gate does not know a texture's size, so with only 4 MiB ranges it
+held back small textures that would have fit in existing holes at no extra card memory.
+
+Not measured: no run with the switch on yet on an 8 GB card. One A/B on a 16 GB card (RTX 4080 SUPER, `base`) gave
+about 1 GB less card memory with the switch, and the gate closed in 17 % of samples against 9 %.
+ The 4 MiB threshold is a choice, not a measurement (the census line
 calls ranges of 1 MiB and more wide). Counting the ranges walks every free range of the texture blocks under
 their lock, once per room test and per sweep.
