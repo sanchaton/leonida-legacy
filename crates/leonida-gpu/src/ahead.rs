@@ -51,6 +51,24 @@ fn first() -> usize {
     })
 }
 
+/// Whether the thread rests after a round that wanted buffers and made none
+/// (`LEONIDA_AHEAD_BACKOFF=1`; off unless exactly `1`: it asks again at once, as before).
+///
+/// Making fails while a memory segment is full (0x8007000E), and the buffers the CPU maps are
+/// made with no look at room: off, the thread asked again without a pause, 150 to 330 failed
+/// makings a second in an 8 GB run that went on to lose the device, each one a call into the
+/// driver while it was paging (docs/notes/2026-11-30-ahead-backoff.md).
+fn backoff() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_AHEAD_BACKOFF").is_some_and(|v| v == "1"))
+}
+
+/// The rest after `failed` rounds in a row that made nothing ([`backoff`]), in milliseconds:
+/// 50, doubled each round, at most 2 s.
+fn rest_after(failed: u32) -> u64 {
+    (50u64 << failed.saturating_sub(1).min(6)).min(2000)
+}
+
 /// Starts the thread that makes the buffers, once. Called when the first title buffer of any
 /// size gets a copy in the card's memory ([`want_card`]), which is in a run's first second:
 /// the store is full long before the first frame with a scene (started at the first buffer of
@@ -123,6 +141,7 @@ fn fill() {
     let began = std::time::Instant::now();
     let mut want = first();
     let mut said = false;
+    let mut failed = 0u32;
     loop {
         let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner()).len();
         let card = CARD.lock().unwrap_or_else(|e| e.into_inner()).len();
@@ -151,15 +170,46 @@ fn fill() {
             std::thread::sleep(std::time::Duration::from_millis(if said { 20 } else { 50 }));
             continue;
         }
+        let mut made = false;
         if more_shared
             && let Some((buffer, data)) = host.shared_buffer_now(SIZE)
         {
             SHARED.lock().unwrap_or_else(|e| e.into_inner()).push(Shared(buffer, data as usize));
+            made = true;
         }
         if more_card
             && let Some(buffer) = host.uav_buffer(SIZE)
         {
             CARD.lock().unwrap_or_else(|e| e.into_inner()).push(Card(buffer));
+            made = true;
         }
+        if made {
+            failed = 0;
+        } else if backoff() {
+            failed = failed.saturating_add(1);
+            std::thread::sleep(std::time::Duration::from_millis(rest_after(failed)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rest_after;
+
+    #[test]
+    fn rest_doubles_from_50_ms() {
+        assert_eq!([1, 2, 3, 4, 5].map(rest_after), [50, 100, 200, 400, 800]);
+    }
+
+    #[test]
+    fn rest_stops_at_two_seconds() {
+        assert_eq!(rest_after(6), 1600);
+        assert_eq!(rest_after(7), 2000);
+        assert_eq!(rest_after(u32::MAX), 2000);
+    }
+
+    #[test]
+    fn no_failure_rests_as_the_first() {
+        assert_eq!(rest_after(0), 50);
     }
 }
