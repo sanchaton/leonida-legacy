@@ -1858,9 +1858,35 @@ fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
     }
 }
 
+/// The floor `LEONIDA_TEXTURE_FLOOR_MB` asks for instead of
+/// [`texture_floor_bytes`], in bytes (`None` unset or not a number).
+///
+/// On a card of about 8 GiB the usual floor can be above all the textures
+/// the title fills, so none of them is weighed against the line or the room
+/// kept for targets and card copies ([`targets_room_kept`],
+/// `crate::shadow::card_room_kept`). A lower floor (0: none) weighs those
+/// beyond it too. Without a budget from the adapter [`room`] still lets
+/// textures through up to its own 4 GiB, whatever the floor.
+#[cfg(windows)]
+fn texture_floor_asked() -> Option<u64> {
+    static FLOOR: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| floor_mb(std::env::var("LEONIDA_TEXTURE_FLOOR_MB").ok().as_deref()))
+}
+
+/// [`texture_floor_asked`] of the variable's value: MiB, at most 8,192.
+#[cfg(any(windows, test))]
+fn floor_mb(value: Option<&str>) -> Option<u64> {
+    value?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|mb| mb.min(8192) << 20)
+}
+
 /// Whether more host copies of textures the title fills may be made for
 /// shaders that pick textures by index (`draw.rs` `heap_textures`): always
-/// up to [`texture_floor_bytes`] bytes of them, beyond that while the card's
+/// up to [`texture_floor_bytes`] bytes of them ([`texture_floor_asked`] if
+/// set), beyond that while the card's
 /// memory in use by this process is under nine tenths of the budget the system
 /// gives it ([`room_percent`] says another share; `LEONIDA_TEXTURE_BUDGET_MB`
 /// sets a limit on those copies' bytes instead). Past the budget the system moves the card's memory into the PC's,
@@ -1880,7 +1906,8 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     if let Some(limit) = limit {
         return filled < limit;
     }
-    let floor = texture_floor_bytes(memory.map(|[budget, ..]| budget));
+    let floor = texture_floor_asked()
+        .unwrap_or_else(|| texture_floor_bytes(memory.map(|[budget, ..]| budget)));
     if filled < floor {
         return true;
     }
@@ -5203,6 +5230,19 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(texture_floor_bytes(Some(12 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(24 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(32 * GIB)), 2 * GIB);
+    }
+
+    /// `LEONIDA_TEXTURE_FLOOR_MB`: unset or not a number keeps the floor
+    /// above; 0 is no floor.
+    #[test]
+    fn texture_floor_asked_in_mib() {
+        const MIB: u64 = 1 << 20;
+        for value in [None, Some(""), Some("x"), Some("-1"), Some("1.5")] {
+            assert_eq!(floor_mb(value), None, "{value:?}");
+        }
+        assert_eq!(floor_mb(Some("0")), Some(0));
+        assert_eq!(floor_mb(Some(" 768 ")), Some(768 * MIB));
+        assert_eq!(floor_mb(Some("100000")), Some(8192 * MIB));
     }
 
     /// The texture queue's line: the budget less 768 MiB or 5 %, never under
