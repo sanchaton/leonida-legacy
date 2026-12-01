@@ -5763,11 +5763,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     });
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
     let (staging, data) = host.shared_buffer(len)?;
-    let on_card = if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
-        host.uav_buffer(len)
-    } else {
-        None
-    };
+    let on_card = if room { counted_on_card(&USED, len, most, || host.uav_buffer(len)) } else { None };
     let buffer = match on_card {
         Some(buffer) => buffer,
         None => host.shared_buffer(len)?.0,
@@ -5793,6 +5789,21 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let shadow = Arc::new(shadow);
     carded(&shadow);
     Some(shadow)
+}
+
+/// A buffer of `len` bytes from `make` when `used` plus `len` stays within
+/// `most`, counted in `used`. The count is raised before making, as asks race;
+/// a making that fails gives its bytes back, so `used` holds only what was made
+/// (and what asks past `most` added, as before).
+fn counted_on_card<T>(used: &AtomicU64, len: u64, most: u64, make: impl FnOnce() -> Option<T>) -> Option<T> {
+    if used.fetch_add(len, Ordering::Relaxed) + len > most {
+        return None;
+    }
+    let made = make();
+    if made.is_none() {
+        used.fetch_sub(len, Ordering::Relaxed);
+    }
+    made
 }
 
 /// Copies of title memory outside buffers, by (start, length).
@@ -6028,9 +6039,45 @@ mod write_combined_tests {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        WINDOW, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits,
-        reach_of, tail_of, unsized_window, window_of,
+        WINDOW, counted_on_card, cover, default_card_limits_mb, grid, holder, longest_tail,
+        resolve_card_limits, reach_of, tail_of, unsized_window, window_of,
     };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn a_made_card_copy_is_counted() {
+        let used = AtomicU64::new(100);
+        assert_eq!(counted_on_card(&used, 50, 200, || Some(())), Some(()));
+        assert_eq!(used.load(Ordering::Relaxed), 150);
+    }
+
+    #[test]
+    fn a_card_copy_that_fails_to_be_made_is_not_counted() {
+        let used = AtomicU64::new(100);
+        assert_eq!(counted_on_card(&used, 50, 200, || None::<()>), None);
+        assert_eq!(used.load(Ordering::Relaxed), 100);
+        // Failures leave room for a copy that is made after them.
+        for _ in 0..10 {
+            assert_eq!(counted_on_card(&used, 50, 200, || None::<()>), None);
+        }
+        assert_eq!(counted_on_card(&used, 100, 200, || Some(())), Some(()));
+        assert_eq!(used.load(Ordering::Relaxed), 200);
+    }
+
+    #[test]
+    fn an_ask_past_the_limit_makes_nothing_and_is_counted_as_before() {
+        let used = AtomicU64::new(180);
+        let mut asked = false;
+        assert_eq!(
+            counted_on_card(&used, 50, 200, || {
+                asked = true;
+                Some(())
+            }),
+            None
+        );
+        assert!(!asked);
+        assert_eq!(used.load(Ordering::Relaxed), 230);
+    }
 
     #[test]
     fn card_limits_scale_with_local_vram_budget() {
